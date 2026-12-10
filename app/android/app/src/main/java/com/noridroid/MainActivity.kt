@@ -93,6 +93,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }, "NoriImport")
+        startStageServer()
         chatBridge.attach(webView)
         modelBridge.attach(webView)
 
@@ -403,6 +404,51 @@ class MainActivity : AppCompatActivity() {
      *
      * 唯一保留的区分: **配置重建时不要启动悬浮窗** (那只是系统在换配置, 不是用户退出)。
      */
+    /* 2026-12-09：本地控制口。外部进程（DSH）通过 127.0.0.1:8972 驱动皮套。
+       只监听回环地址，不对外网开放。皮套只做表情，记忆和说话在 DSH 那边。 */
+    private fun startStageServer(port: Int = 8972) {
+        Thread {
+            try {
+                val server = java.net.ServerSocket(port, 16, java.net.InetAddress.getByName("127.0.0.1"))
+                while (true) {
+                    val client = server.accept()
+                    Thread {
+                        try {
+                            val reader = client.getInputStream().bufferedReader()
+                            val first = reader.readLine().orEmpty()
+                            val target = first.split(" ").getOrNull(1).orEmpty()
+                            val path = target.substringBefore("?")
+                            val query = target.substringAfter("?", "")
+                            val params = query.split("&").filter { it.contains("=") }.associate {
+                                val k = it.substringBefore("=")
+                                k to java.net.URLDecoder.decode(it.substringAfter("=", ""), "UTF-8")
+                            }
+                            val js = when (path) {
+                                "/motion" -> "window.NoriStage&&window.NoriStage.motion(" + org.json.JSONObject.quote(params["name"].orEmpty()) + ")"
+                                "/expression" -> "window.NoriStage&&window.NoriStage.expression(" + org.json.JSONObject.quote(params["name"].orEmpty()) + ")"
+                                "/lip" -> "window.NoriStage&&window.NoriStage.lip(" + (params["v"]?.toDoubleOrNull() ?: 0.0) + ")"
+                                "/motions" -> "window.NoriStage&&JSON.stringify(window.NoriStage.motions())"
+                                "/ping" -> "1"
+                                else -> "0"
+                            }
+                            runOnUiThread { runCatching { webView.evaluateJavascript(js, null) } }
+                            val body = "{\"ok\":true}"
+                            val bytes = body.toByteArray()
+                            client.getOutputStream().write(
+                                ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + bytes.size + "\r\nConnection: close\r\n\r\n").toByteArray()
+                            )
+                            client.getOutputStream().write(bytes)
+                            client.getOutputStream().flush()
+                        } catch (_: Throwable) {
+                        } finally { runCatching { client.close() } }
+                    }.apply { isDaemon = true }.start()
+                }
+            } catch (e: Throwable) {
+                android.util.Log.w("NoriStage", "server failed: " + e.message)
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
     override fun onDestroy() {
         val changing = isChangingConfigurations
         LifecycleLog.record(
