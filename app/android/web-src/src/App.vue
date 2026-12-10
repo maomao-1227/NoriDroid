@@ -1610,6 +1610,18 @@ type P = "model" | "motion" | "expression" | "touch" | "settings" | "tts" | "dia
 const l2dHost = ref<HTMLElement | null>(null)
 
 const l2d = createLive2D()
+
+/* 2026-12-09：给外部进程（DSH）留一个驱动口子。
+   MainActivity 里有个本地 HTTP 服务，收到请求后 evaluateJavascript 调这里。
+   皮套只负责做表情，记忆和说话都在 DSH 那边。 */
+try {
+  ;(window as any).NoriStage = {
+    motion: (name: string) => { try { return l2d.playMotionByName(name) } catch (e) { return false } },
+    expression: (name: string) => { try { return l2d.playExpression(name) } catch (e) { return false } },
+    lip: (v: number) => { try { l2d.setLipSync(v); return true } catch (e) { return false } },
+    motions: () => { try { return l2d.getMotions() } catch (e) { return [] } },
+  }
+} catch (e) { /* 挂不上就算了，别影响主流程 */ }
 const loading = ref(false)
 const error = ref("")
 const ready = ref(false)
