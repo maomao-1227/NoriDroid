@@ -406,6 +406,8 @@ class MainActivity : AppCompatActivity() {
      */
     /* 2026-12-09：本地控制口。外部进程（DSH）通过 127.0.0.1:8972 驱动皮套。
        只监听回环地址，不对外网开放。皮套只做表情，记忆和说话在 DSH 那边。 */
+    /* 2026-12-09：本地控制口。外部进程（DSH）通过 127.0.0.1:8972 驱动皮套。
+       只监听回环地址。/eval 用来调试：执行一段 JS 并把结果回传。 */
     private fun startStageServer(port: Int = 8972) {
         Thread {
             try {
@@ -413,6 +415,7 @@ class MainActivity : AppCompatActivity() {
                 while (true) {
                     val client = server.accept()
                     Thread {
+                        var body = "{\"ok\":true}"
                         try {
                             val reader = client.getInputStream().bufferedReader()
                             val first = reader.readLine().orEmpty()
@@ -420,27 +423,36 @@ class MainActivity : AppCompatActivity() {
                             val path = target.substringBefore("?")
                             val query = target.substringAfter("?", "")
                             val params = query.split("&").filter { it.contains("=") }.associate {
-                                val k = it.substringBefore("=")
-                                k to java.net.URLDecoder.decode(it.substringAfter("=", ""), "UTF-8")
+                                it.substringBefore("=") to java.net.URLDecoder.decode(it.substringAfter("=", ""), "UTF-8")
                             }
-                            val js = when (path) {
-                                "/motion" -> "window.NoriStage&&window.NoriStage.motion(" + org.json.JSONObject.quote(params["name"].orEmpty()) + ")"
-                                "/expression" -> "window.NoriStage&&window.NoriStage.expression(" + org.json.JSONObject.quote(params["name"].orEmpty()) + ")"
-                                "/lip" -> "window.NoriStage&&window.NoriStage.lip(" + (params["v"]?.toDoubleOrNull() ?: 0.0) + ")"
-                                "/motions" -> "window.NoriStage&&JSON.stringify(window.NoriStage.motions())"
-                                "/ping" -> "1"
-                                else -> "0"
+                            if (path == "/eval") {
+                                val code = params["js"].orEmpty()
+                                val latch = java.util.concurrent.CountDownLatch(1)
+                                val box = arrayOf("")
+                                runOnUiThread { runCatching { webView.evaluateJavascript(code) { r -> box[0] = r ?: ""; latch.countDown() } } }
+                                latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                                body = "{\"ok\":true,\"result\":" + org.json.JSONObject.quote(box[0]) + "}"
+                            } else {
+                                val js = when (path) {
+                                    "/motion" -> "window.NoriStage&&window.NoriStage.motion(" + org.json.JSONObject.quote(params["name"].orEmpty()) + ")"
+                                    "/expression" -> "window.NoriStage&&window.NoriStage.expression(" + org.json.JSONObject.quote(params["name"].orEmpty()) + ")"
+                                    "/lip" -> "window.NoriStage&&window.NoriStage.lip(" + (params["v"]?.toDoubleOrNull() ?: 0.0) + ")"
+                                    "/motions" -> "JSON.stringify(window.NoriStage?window.NoriStage.motions():'no-bridge')"
+                                    "/ping" -> "1"
+                                    else -> "0"
+                                }
+                                runOnUiThread { runCatching { webView.evaluateJavascript(js, null) } }
                             }
-                            runOnUiThread { runCatching { webView.evaluateJavascript(js, null) } }
-                            val body = "{\"ok\":true}"
-                            val bytes = body.toByteArray()
-                            client.getOutputStream().write(
-                                ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + bytes.size + "\r\nConnection: close\r\n\r\n").toByteArray()
-                            )
-                            client.getOutputStream().write(bytes)
-                            client.getOutputStream().flush()
                         } catch (_: Throwable) {
-                        } finally { runCatching { client.close() } }
+                        } finally {
+                            try {
+                                val bytes = body.toByteArray()
+                                client.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " + bytes.size + "\r\nConnection: close\r\n\r\n").toByteArray())
+                                client.getOutputStream().write(bytes)
+                                client.getOutputStream().flush()
+                            } catch (_: Throwable) { }
+                            runCatching { client.close() }
+                        }
                     }.apply { isDaemon = true }.start()
                 }
             } catch (e: Throwable) {
